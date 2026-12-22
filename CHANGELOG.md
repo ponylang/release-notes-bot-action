@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file. This projec
 
 ### Fixed
 
+- Fix release notes being lost ([PR #89](https://github.com/ponylang/release-notes-bot-action/pull/89))
 
 ### Added
 
