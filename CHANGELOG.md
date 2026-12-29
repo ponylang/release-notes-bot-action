@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file. This projec
 
 ### Fixed
 
+- Keep newer release notes when rerunning an old workflow ([PR #94](https://github.com/ponylang/release-notes-bot-action/pull/94))
 
 ### Added
 
