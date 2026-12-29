@@ -51,6 +51,7 @@ jobs:
         with:
           entrypoint: update-action-to-use-docker-image-to-run-action
         env:
+          REGISTRY: ghcr.io
           GIT_USER_NAME: "Ponylang Main Bot"
           GIT_USER_EMAIL: "ponylang.main@gmail.com"
 
