@@ -1,14 +1,27 @@
-FROM alpine:3.20
+ARG BUILDER=ghcr.io/ponylang/shared-docker-ci-standard-builder-with-libressl-4.3.3:nightly
+FROM ${BUILDER} AS source
 
-COPY entrypoint.py /entrypoint.py
+RUN apk list -I musl | grep -q '^musl-1\.2\.6-' \
+    && apk list -I gcc | grep -q '^gcc-15\.2\.0-' \
+    && /usr/local/bin/openssl version | grep -qx 'LibreSSL 4.3.3'
 
-RUN apk add --update --no-cache \
-  git \
-  py3-pip
+WORKDIR /src
+COPY corral.json lock.json Makefile ./
+RUN corral fetch
+COPY release-notes-bot ./release-notes-bot
 
-RUN pip3 install --break-system-packages \
-  gitpython \
-  PyGithub==v1.59.1 \
-  pylint
+FROM source AS test
+RUN make test
 
-ENTRYPOINT ["/entrypoint.py"]
+FROM source AS build
+RUN make binary
+
+FROM alpine:3.24
+
+RUN apk add --no-cache ca-certificates
+COPY LICENSE LICENSES/ /usr/share/licenses/release-notes-bot-action/
+COPY --from=build /src/build/release-notes-bot /usr/local/bin/release-notes-bot
+
+RUN /usr/local/bin/release-notes-bot --ponyhelp > /dev/null
+
+ENTRYPOINT ["/usr/local/bin/release-notes-bot"]
