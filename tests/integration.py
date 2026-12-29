@@ -155,7 +155,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
         if service == "git-receive-pack" and self.server.race:
             self.server.race = False
-            DEST.write_bytes(b"Old\n\nConcurrent edit\n\n")
+            if self.server.outcome == "replacement-race":
+                SECOND.write_bytes(b"New note")
+            else:
+                DEST.write_bytes(b"Old\n\nConcurrent edit\n\n")
             git("commit", "-qam", "Concurrent change")
         refs = git(service[4:], "--stateless-rpc", "--advertise-refs", ".")
         header = f"# service={service}\n".encode()
@@ -201,11 +204,12 @@ class Integration(unittest.TestCase):
         git("add", ".release-notes")
         git("commit", "-qm", "Initial")
 
-    def run_bot(self, outcome, exit_code=0, pushes=1):
+    def run_bot(self, outcome, exit_code=0, pushes=1, head=None):
         base = git("rev-parse", "HEAD")
+        head = head or base.decode().strip()
         Path("event.json").write_text(json.dumps({
             "repository": {"full_name": "org/test"}, "ref": "refs/heads/main",
-            "head_commit": {"id": "c" * 40},
+            "head_commit": {"id": head},
             "commits": [{"id": "b" * 40}, {"id": "a" * 40}]
         }))
 
@@ -217,7 +221,7 @@ class Integration(unittest.TestCase):
             server.errors = []
             server.commits = []
             server.pr_paths = []
-            server.race = outcome == "race"
+            server.race = outcome in ("race", "replacement-race")
             server.outcome = outcome
             thread = threading.Thread(target=server.serve_forever)
             thread.start()
@@ -246,7 +250,7 @@ class Integration(unittest.TestCase):
             if outcome == "limited":
                 expected = expected[:2] + expected
             self.assertEqual(server.commits, expected)
-            pulls = "/repos/org/test/commits/" + "c" * 40 + "/pulls"
+            pulls = "/repos/org/test/commits/" + head + "/pulls"
             if outcome in ("direct", "wrong-sha"):
                 self.assertEqual(server.pr_paths, [])
                 self.assertEqual(server.fetches, 0)
@@ -265,18 +269,27 @@ class Integration(unittest.TestCase):
             self.assertIn("Cannot list files for " + "b" * 40 + ". Rate limited", result.stdout)
             self.assertIn("Retrying in 60s.", result.stdout)
         if outcome == "pr-limited":
-            self.assertIn("Cannot list PRs for " + "c" * 40 + ". Rate limited", result.stdout)
+            self.assertIn("Cannot list PRs for " + head + ". Rate limited", result.stdout)
             self.assertIn("Retrying in 60s.", result.stdout)
+        if outcome in ("invalid-target", "long-target"):
+            self.assertIn("release note link", result.stderr)
         if outcome == "invalid":
             self.assertIn("UTF-8", result.stderr)
         if outcome == "wrong-sha":
             self.assertIn("b" * 40, result.stderr)
+        if outcome in ("replacement-race", "changed-target", "changed-directory"):
+            self.assertIn("unchanged release notes", result.stderr)
+        if outcome == "replacement-race":
+            self.assertEqual(git("rev-parse", "HEAD^"), base)
+            self.assertEqual(SECOND.read_bytes(), b"New note")
+            self.assertEqual(DEST.read_bytes(), b"Old\n\n")
+            return
         if exit_code or not pushes:
             self.assertEqual(git("rev-parse", "HEAD"), base)
             return
         self.assertFalse(FIRST.exists())
         self.assertFalse(SECOND.exists())
-        if outcome in ("unlabeled", "unrelated"):
+        if outcome in ("unlabeled", "unrelated", "symlink"):
             self.assertEqual(DEST.read_bytes(), b"Old\n\n")
             subject = b"Remove release notes from changelog labelless PR #3"
         else:
@@ -284,6 +297,8 @@ class Integration(unittest.TestCase):
             if outcome == "race":
                 old += b"Concurrent edit\n\n"
             expected = old + b"First\nline\n\nSecond\n\n"
+            if outcome == "max-link":
+                expected = old + b"First\nline\n\n" * 2
             if outcome == "many":
                 expected += b"".join(f"{i}\n\n".encode() for i in range(200))
             self.assertEqual(DEST.read_bytes(), expected)
@@ -327,9 +342,15 @@ class Integration(unittest.TestCase):
         SECOND.unlink()
         SECOND.symlink_to(DEST.name)
         git("commit", "-qam", "Link")
-        self.run_bot("symlink", exit_code=1, pushes=0)
-        self.assertTrue(FIRST.exists())
-        self.assertTrue(SECOND.is_symlink())
+        self.run_bot("symlink")
+        self.assertFalse(SECOND.is_symlink())
+
+    def test_dangling_link_without_label(self):
+        SECOND.unlink()
+        SECOND.symlink_to("../../missing")
+        git("commit", "-qam", "Broken link")
+        self.run_bot("symlink")
+        self.assertFalse(SECOND.is_symlink())
 
     def test_directory_symlink(self):
         FIRST.parent.rename(NOTES / "real")
@@ -338,11 +359,102 @@ class Integration(unittest.TestCase):
         git("commit", "-qm", "Link directory")
         self.run_bot("directory-link", exit_code=1, pushes=0)
 
-    def test_labeled_symlink(self):
+    def add_link(self, target):
         SECOND.unlink()
-        SECOND.symlink_to(DEST.name)
-        git("commit", "-qam", "Link")
-        self.run_bot("labeled-link", exit_code=1, pushes=0)
+        SECOND.symlink_to(target)
+        git("add", str(SECOND))
+        git("commit", "-qm", "Link")
+
+    def test_labeled_symlink(self):
+        target = Path("text.md")
+        target.write_bytes(SECOND.read_bytes())
+        git("add", str(target))
+        self.add_link("../text.md")
+        self.run_bot("labeled-link")
+        self.assertFalse(SECOND.is_symlink())
+        self.assertEqual(target.read_bytes(), "Second\u3000".encode())
+
+    def test_changed_target(self):
+        target = Path("text.md")
+        target.write_bytes(SECOND.read_bytes())
+        git("add", str(target))
+        self.add_link("../text.md")
+        head = git("rev-parse", "HEAD").decode().strip()
+        target.write_text("New note")
+        git("commit", "-qam", "Replaced target")
+        self.run_bot("changed-target", exit_code=1, pushes=0, head=head)
+
+    def test_changed_link_directory(self):
+        Path("text.md").write_bytes(SECOND.read_bytes())
+        Path("dir").write_text("A file")
+        git("add", "text.md", "dir")
+        self.add_link("../dir/../text.md")
+        head = git("rev-parse", "HEAD").decode().strip()
+        Path("dir").unlink()
+        Path("dir").mkdir()
+        Path("dir/child").write_text("A child")
+        git("add", "dir")
+        git("commit", "-qm", "Directory replaced file")
+        self.run_bot("changed-directory", exit_code=1, pushes=0, head=head)
+
+    def test_invalid_targets(self):
+        Path("text.md").write_bytes(SECOND.read_bytes())
+        git("add", "text.md")
+        (NOTES / "alias").symlink_to("nested/z")
+        git("add", str(NOTES / "alias"))
+        for target in ("alias", "/text.md", "../../text.md", "missing", "a.md",
+                       "next-release.md/../nested/z", "nested", "nested/z/",
+                       "./" * 63 + "nested/z"):
+            with self.subTest(target=target):
+                self.add_link(target)
+                self.run_bot("invalid-target", exit_code=1, pushes=0)
+
+    def check_resolved_limit(self, valid, invalid):
+        # Build long Git paths without asking the filesystem to create them.
+        blob = git("hash-object", "-w", "--stdin", data=SECOND.read_bytes()).strip()
+        for target in (invalid, valid):
+            path = str(NOTES / target)
+            git("update-index", "--add", "--cacheinfo", "100644", blob, path)
+            git("update-index", "--skip-worktree", path)
+        self.add_link(invalid)
+        self.run_bot("invalid-target", exit_code=1, pushes=0)
+        self.add_link(valid)
+        self.run_bot("labeled-link")
+
+    def test_resolved_depth(self):
+        self.check_resolved_limit("d/" * 62 + "z", "d/" * 63 + "z")
+
+    def test_resolved_length(self):
+        target = ("d" * 254 + "/") * 16 + "z"
+        self.assertEqual(len(str(NOTES / target)), 4096)
+        self.check_resolved_limit(target, target + "z")
+
+    def test_target_depth_limit(self):
+        Path("text.md").write_bytes(SECOND.read_bytes())
+        git("add", "text.md")
+        self.add_link("./" * 62 + "../text.md")
+        self.run_bot("labeled-link")
+
+    def test_long_target(self):
+        # Without the byte limit, this resolves to the first note.
+        folder = "d" * 142
+        (NOTES / folder).mkdir()
+        (NOTES / folder / "file").touch()
+        git("add", str(NOTES / folder))
+        target = ((folder + "/../") * 28 + "nested/z").encode()
+        self.assertEqual(len(target), 4096)
+        blob = git("hash-object", "-w", "--stdin", data=b"./" + target)
+        git("update-index", "--cacheinfo", "120000", blob.strip(), str(SECOND))
+        git("commit", "-qm", "Long link")
+        self.run_bot("long-target", exit_code=1, pushes=0)
+
+        # Git can store a longer link than the host filesystem can create.
+        git("config", "core.symlinks", "false")
+        SECOND.write_bytes(target)
+        git("add", str(SECOND))
+        git("commit", "-qm", "Maximum link")
+        self.assertTrue(git("ls-tree", "HEAD", str(SECOND)).startswith(b"120000 "))
+        self.run_bot("max-link")
 
     def test_missing_note(self):
         git("rm", "-q", str(SECOND))
@@ -391,6 +503,51 @@ class Integration(unittest.TestCase):
 
     def test_server_error(self):
         self.run_bot(500)
+
+    def test_replaced_input_on_retry(self):
+        self.run_bot("replacement-race", exit_code=1, pushes=0)
+
+    def test_later_pr_reuses_path(self):
+        head = git("rev-parse", "HEAD").decode().strip()
+        git("rm", "-q", str(SECOND))
+        git("commit", "-qm", "First bot run")
+        SECOND.write_text("New note")
+        git("add", str(SECOND))
+        git("commit", "-qm", "Later PR")
+        self.run_bot("unlabeled", exit_code=1, pushes=0, head=head)
+        self.run_bot("stale", exit_code=1, pushes=0, head=head)
+
+    def test_identical_replacement(self):
+        head = git("rev-parse", "HEAD").decode().strip()
+        git("rm", "-q", str(FIRST))
+        git("commit", "-qm", "First bot run")
+        git("checkout", head, "--", str(FIRST))
+        git("commit", "-qm", "Restore identical bytes")
+        self.run_bot("stale", exit_code=1, pushes=0, head=head)
+
+    def test_changed_mode(self):
+        head = git("rev-parse", "HEAD").decode().strip()
+        SECOND.chmod(0o755)
+        git("commit", "-qam", "Changed executable bit")
+        self.run_bot("stale", exit_code=1, pushes=0, head=head)
+
+    def test_event_on_second_parent(self):
+        git("switch", "-qc", "topic")
+        git("commit", "--allow-empty", "-qm", "Topic")
+        head = git("rev-parse", "HEAD").decode().strip()
+        git("switch", "-q", "main")
+        git("merge", "--no-ff", "-qm", "Merge", "topic")
+        self.run_bot("stale", exit_code=1, pushes=0, head=head)
+
+    def test_unrelated_history(self):
+        self.run_bot("stale", exit_code=1, pushes=0, head="e" * 40)
+
+    def test_history_limit(self):
+        head = git("rev-parse", "HEAD").decode().strip()
+        for _ in range(64):
+            git("commit", "--allow-empty", "-qm", "Later change")
+        self.run_bot("stale", exit_code=1, pushes=0, head=head)
+        self.run_bot("boundary", head=git("rev-parse", "HEAD~63").decode().strip())
 
     def test_recompute_on_new_tip(self):
         self.run_bot("race")
