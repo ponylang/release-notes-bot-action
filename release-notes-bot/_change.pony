@@ -1,4 +1,3 @@
-use "collections"
 use git = "git"
 
 primitive _ChangelogLabel
@@ -77,49 +76,6 @@ primitive _NoteText
       "\u2028\u2029\u202f\u205f\u3000")
     consume text
 
-class _NoteFiles
-  let _snapshot: git.Snapshot
-  embed _dirs: Map[String, Map[String, git.Entry]] =
-    Map[String, Map[String, git.Entry]]
-
-  new create(snapshot: git.Snapshot) => _snapshot = snapshot
-
-  fun ref apply(path: String): (String | git.GitError) =>
-    // Repeated path lookups would reparse shared ancestors before the
-    // actor can reclaim them.
-    if _dirs.size() == 0 then
-      match \exhaustive\ _snapshot.entries()
-      | let entries: Array[git.Entry] val => _cache("", entries)
-      | let err: git.GitError => return err
-      end
-    end
-    let parts: Array[String] val = path.split("/")
-    var key = ""
-    try
-      for (i, part) in parts.pairs() do
-        let entry = _dirs(key)?(part)?
-        if (i + 1) == parts.size() then return _snapshot.blob(entry) end
-        if entry.mode != "40000" then return git.InvalidRequest end
-        key = entry.id.hex
-        if not _dirs.contains(key) then
-          match \exhaustive\ _snapshot.read_object(entry.id)
-          | let obj: git.GitObject =>
-            match obj.parse()
-            | let entries: Array[git.Entry] val => _cache(key, entries)
-            else return git.InvalidData
-            end
-          | let err: git.GitError => return err
-          end
-        end
-      end
-    end
-    git.MissingPath
-
-  fun ref _cache(key: String, entries: Array[git.Entry] val) =>
-    let files = Map[String, git.Entry](entries.size())
-    for entry in entries.values() do files(entry.name) = entry end
-    _dirs(key) = files
-
 class _Notes
   var _out: String iso = recover iso String end
   let _limit: USize
@@ -155,43 +111,76 @@ class val _Change
   let _number: I64
   let _publish: Bool
   let _paths: Array[String] val
+  let _head: String
 
-  new val create(number: I64, publish: Bool, paths: Array[String] val) =>
+  new val create(
+    number: I64,
+    publish: Bool,
+    paths: Array[String] val,
+    head: String)
+  =>
     _number = number
     _publish = publish
     _paths = paths
+    _head = head
 
-  fun apply(snapshot: git.Snapshot, author: git.Signature)
-    : (git.Update | git.GitError | String)
+  fun apply(snapshot: git.Snapshot, author: git.Signature, depth: U16)
+    : (git.Update | git.GitError | String | U16)
   =>
-    let edits = Array[git.Edit]
-    for path in _paths.values() do edits.push(git.Remove(path)) end
-    let suffix: String = _number.string() + "\n"
-    if not _publish then
-      return snapshot.edit(
-        edits, author, "Remove release notes from changelog labelless PR #" +
-        suffix)
-    end
-
-    let destination = ".release-notes/next-release.md"
-    let files = _NoteFiles(snapshot)
-    let notes = _Notes
-    match \exhaustive\ files(destination)
-    | let old: String =>
-      match notes.append(old, true)
+    let history =
+      match \exhaustive\ _History(snapshot, _head, depth)
+      | let trees: Array[git.ObjectId] val => trees
+      | let more: U16 => return more
       | let reason: String => return reason
+      | let err: git.GitError => return err
       end
-    | git.MissingPath => None
-    | let err: git.GitError => return err
-    end
-    for path in _paths.values() do
-      match \exhaustive\ files(path)
-      | let bytes: String =>
-        match notes.append(bytes)
+    let files = _NoteFiles(snapshot, history)
+    let edits = Array[git.Edit]
+    let destination = ".release-notes/next-release.md"
+    let notes = _Notes
+    if _publish then
+      match \exhaustive\ files.destination(destination)
+      | let old: String =>
+        match notes.append(old, true)
         | let reason: String => return reason
         end
+      | git.MissingPath => None
       | let err: git.GitError => return err
       end
     end
-    edits.push(git.Put(destination, notes.finish()))
-    snapshot.edit(edits, author, "Update release notes for PR #" + suffix)
+    for path in _paths.values() do
+      let entry =
+        match \exhaustive\ files.source(path)
+        | let item: git.Entry => item
+        | let err: git.GitError => return err
+        end
+      if entry.mode == "120000" then
+        edits.push(git.Remove.symlink(path))
+      else
+        edits.push(git.Remove(path))
+      end
+      if _publish then
+        match \exhaustive\ files.read(path, entry)
+        | let bytes: String =>
+          match notes.append(bytes)
+          | let reason: String => return reason
+          end
+        | git.Conflict => return git.Conflict
+        | let err: git.GitError =>
+          if entry.mode == "120000" then
+            return "Cannot read a release note link. Use a relative link " +
+              "to a regular file in the repository."
+          end
+          return err
+        end
+      end
+    end
+    let suffix: String = _number.string() + "\n"
+    if _publish then
+      edits.push(git.Put(destination, notes.finish()))
+      snapshot.edit(edits, author, "Update release notes for PR #" + suffix)
+    else
+      snapshot.edit(
+        edits, author, "Remove release notes from changelog labelless PR #" +
+        suffix)
+    end

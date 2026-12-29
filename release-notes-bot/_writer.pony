@@ -25,11 +25,11 @@ actor _Writer
     _change = change
     _fetch(0)
 
-  be _fetch(failures: U64) =>
+  be _fetch(failures: U64, depth: U16 = 1) =>
     let writer: _Writer tag = this
-    _server.fetch(_branch, writer~_prepare(failures) where depth = 1)
+    _server.fetch(_branch, writer~_prepare(failures, depth), depth)
 
-  be _prepare(failures: U64, result: _Fetch) =>
+  be _prepare(failures: U64, depth: U16, result: _Fetch) =>
     let snapshot =
       match \exhaustive\ result
       | let s: git.Snapshot => s
@@ -37,7 +37,8 @@ actor _Writer
         _retry(err, failures)
         return
       end
-    match \exhaustive\ _change(snapshot, _author)
+    match \exhaustive\ _change(snapshot, _author, depth)
+    | let more: U16 => _fetch(failures, more)
     | let update: git.Update =>
       match update.new_id
       | let id: git.ObjectId =>
@@ -47,6 +48,8 @@ actor _Writer
         _Fail(_env, "The release notes edit produced no commit.")
       end
     | let reason: String => _Fail(_env, reason)
+    | git.Conflict =>
+      _Fail(_env, "Cannot verify unchanged release notes since the push.")
     | let err: git.GitError => _Fail(_env, "Cannot commit. " + err.string())
     end
 

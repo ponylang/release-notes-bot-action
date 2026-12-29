@@ -76,7 +76,7 @@ class val _Lookup
     for label in pr.labels.values() do
       if _ChangelogLabel(label.name) then keep = true end
     end
-    let change = _Change(pr.number, keep, _paths)
+    let change = _Change(pr.number, keep, _paths, _event.sha)
 
     let vars = EnvVars(_env.vars)
     let author =

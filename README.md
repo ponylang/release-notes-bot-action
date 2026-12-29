@@ -8,7 +8,7 @@ When a push adds notes, the bot looks up the merged pull request for the head co
 - `changelog - changed`
 - `changelog - fixed`
 
-**The bot removes the new files even when the pull request has none of these labels.** Keep only release notes in this directory. Store notes as regular files with UTF-8 contents in Git. If the bot cannot find a merged pull request after two retries, it fails and leaves the files in place.
+**The bot removes the new files even when the pull request has none of these labels.** Keep only release notes in this directory. Store notes as UTF-8 text in Git. If the bot cannot find a merged pull request after two retries, it fails and leaves the files in place.
 
 To prompt contributors to add notes, see the [release notes reminder](https://github.com/ponylang/release-notes-reminder-bot-action).
 
@@ -47,7 +47,13 @@ jobs:
 
 GitHub supplies the workflow token. Pass it to the bot in `API_CREDENTIALS`.
 
-The Pony version reads a Git snapshot over HTTPS. It reads and writes Git blobs directly. It does not run checkout or clean filters. It leaves your workspace unchanged. It processes each path once, in the order GitHub first lists it as added. If another push changes the branch, the bot applies the edit to the new tip. If the bot loses the push response, it checks the branch history for its commit. If it cannot confirm the push, check the commit ID in the log before you rerun the workflow.
+The Pony version reads a Git snapshot over HTTPS. It reads and writes Git blobs directly. It does not run checkout or clean filters. It leaves your workspace unchanged. It processes each path once, in the order GitHub first lists it as added.
+
+The Pony bot can read a symbolic link to a regular or executable file in the same Git snapshot. Use a relative target. The bot rejects a link to another link, a link in a parent directory and a link as the destination. Without a changelog label, it removes a source link without reading its target.
+
+If another push changes the branch, the bot checks each source and any target it reads. It follows first parents for up to 64 commits including the tip. If it cannot find the push commit or a source changed, the workflow fails without pushing. Otherwise, it applies the edit to the new tip. The bot preserves concurrent changes to the destination. When the pull request has a changelog label, the workflow fails without pushing if a note links to a destination that changed.
+
+If the bot loses the push response, it checks the branch history for its commit. If it cannot confirm the push, check the commit ID in the log before you rerun the workflow.
 
 ## Run the Linux binary
 
