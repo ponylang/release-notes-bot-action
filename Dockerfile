@@ -16,12 +16,15 @@ RUN make test
 FROM source AS build
 RUN make binary
 
-FROM alpine:3.24
+FROM alpine:3.24 AS certs
 
 RUN apk add --no-cache ca-certificates
+
+FROM scratch
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY LICENSE LICENSES/ /usr/share/licenses/release-notes-bot-action/
 COPY --from=build /src/build/release-notes-bot /usr/local/bin/release-notes-bot
 
-RUN /usr/local/bin/release-notes-bot --ponyhelp > /dev/null
+RUN ["/usr/local/bin/release-notes-bot", "--ponyhelp"]
 
 ENTRYPOINT ["/usr/local/bin/release-notes-bot"]
