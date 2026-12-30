@@ -9,5 +9,5 @@ inputs:
     required: true
 name: Release Notes Bot
 runs:
-  image: Dockerfile
+  image: docker://ghcr.io/ponylang/release-notes-bot-action:0.4.0
   using: docker
