@@ -2,14 +2,11 @@
 
 All notable changes to this project will be documented in this file. This project adheres to [Semantic Versioning](http://semver.org/) and [Keep a CHANGELOG](http://keepachangelog.com/).
 
-## [unreleased] - unreleased
+## [0.4.0] - 2026-12-30
 
 ### Fixed
 
 - Keep newer release notes when rerunning an old workflow ([PR #94](https://github.com/ponylang/release-notes-bot-action/pull/94))
-
-### Added
-
 
 ### Changed
 
