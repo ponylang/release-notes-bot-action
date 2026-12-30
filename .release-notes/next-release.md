@@ -10,3 +10,7 @@ Rerunning a workflow could delete a newer pull request’s note or publish it un
 
 The bot checks up to 64 commits, starting at the branch tip and following the first parent of each commit. If it cannot find the push commit, the workflow fails without changing the branch.
 
+## Run the release notes bot in Pony
+
+The action image now runs a compiled Pony program and no longer needs Python. You can keep the same workflow inputs.
+
