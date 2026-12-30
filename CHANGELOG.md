@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file. This projec
 ### Changed
 
 - Collect release notes without cloning into the workspace ([PR #91](https://github.com/ponylang/release-notes-bot-action/pull/91))
+- Run the release notes bot in Pony ([PR #95](https://github.com/ponylang/release-notes-bot-action/pull/95))
 
 ## [0.3.16] - 2026-12-22
 
